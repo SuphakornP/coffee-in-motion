@@ -14,6 +14,7 @@ from sequence import enable_device
 
 SIZE = 1000
 GROUP = 4
+CUP_ENTRY = 95
 times = [i / 8 for i in range(176)]
 times.extend(22 + i / 12 for i in range(240))
 times.extend(42 + i / 8 for i in range(617))
@@ -22,6 +23,16 @@ times.extend(42 + i / 8 for i in range(617))
 def set_time(scene, t):
     f = math.floor(t)
     scene.frame_set(f, subframe=t - f)
+
+
+def cup_glaze_probe(camera, cup):
+    # A point just inside the camera-facing wall at mid-height, in master PNG coordinates.
+    point = camera.matrix_world.normalized().inverted() @ cup.matrix_world @ Vector((0, -.4, .37))
+    x = round(SIZE * (.5 + point.x / camera.data.ortho_scale))
+    y = round(SIZE * (.5 - point.y / camera.data.ortho_scale))
+    if 2 <= x < SIZE - 2 and 2 <= y < SIZE - 2:
+        return [x, y]
+    return None
 
 
 def render_border(scene, camera, portrait_height):
@@ -67,18 +78,24 @@ def main():
     scene.camera = cam = bpy.data.objects["Desktop camera"]
     phone = bpy.data.objects["Portrait camera"]
     pivot = bpy.data.objects["Mill | crank pivot"]
+    cup = bpy.data.objects["06 | terracotta tasting cup"]
     set_time(scene, 22)
     start_angle = pivot.rotation_euler.z
     heights = []
     angles = []
-    for t in times:
+    probes = {}
+    for index, t in enumerate(times):
         set_time(scene, t)
         if max(abs(a-b) for x,y in zip(cam.matrix_world,phone.matrix_world) for a,b in zip(x,y)) > 1e-5:
             raise ValueError(f"Master and portrait cameras differ at {t}")
         heights.append(round(SIZE * phone.data.ortho_scale / cam.data.ortho_scale, 4))
         angles.append(round(math.degrees(pivot.rotation_euler.z-start_angle), 4))
+        if t >= CUP_ENTRY:
+            point = cup_glaze_probe(cam, cup)
+            if point is not None:
+                probes[str(index)] = point
     layout = dict(size=SIZE, groupSize=GROUP, times=times, portraitHeights=heights,
-                  crankAngles=angles)
+                  crankAngles=angles, cupGlazeProbes=probes)
     (staging / "layout.part").write_text(json.dumps(layout))
     (staging / "layout.part").replace(staging / "layout.json")
     if "--metadata-only" in args:
@@ -92,6 +109,7 @@ def main():
     scene.render.image_settings.compression = 12
     scene.render.use_border = True
     scene.render.use_crop_to_border = False
+    persistent = scene.render.use_persistent_data
     # The poster stops and full grinder revolution are available for review first.
     important = [0, 44, 77, 126, 196, 254, 258]
     groups = list(dict.fromkeys(important + list(range(43,105)) + list(range(math.ceil(len(times)/GROUP)))))
@@ -101,6 +119,8 @@ def main():
             if path.exists():
                 continue
             set_time(scene, times[index])
+            # Reusing Cycles render data across poses can turn the shared wall/handle glaze black.
+            scene.render.use_persistent_data = persistent and times[index] < CUP_ENTRY
             render_border(scene, cam, heights[index])
             partial = staging / f"{index:04}.part.png"
             scene.render.filepath = str(partial)

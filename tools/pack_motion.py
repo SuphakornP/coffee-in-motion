@@ -30,7 +30,28 @@ def save_webp(image, path):
     partial.replace(path)
 
 
-def pack_group(staging, manifest, group):
+def black_glaze(image, point):
+    x, y = point
+    patch = image.crop((x-2, y-2, x+3, y+3)).getextrema()
+    return patch[3][0] >= 240 and max(channel[1] for channel in patch[:3]) <= 16
+
+
+def cached_glaze_ok(path, descriptor, group, step, probes):
+    points = []
+    for slot in range(descriptor["n"]):
+        probe = probes.get(str(group * step + slot))
+        if probe is not None:
+            w, h = descriptor["w"], descriptor["h"]
+            x, y = probe[0] - descriptor["x"], probe[1] - descriptor["y"]
+            if 2 <= x < w-2 and 2 <= y < h-2:
+                points.append((slot % 2 * w + x, slot // 2 * h + y))
+    if not points:
+        return True
+    with Image.open(path) as atlas:
+        return not any(black_glaze(atlas, point) for point in points)
+
+
+def pack_group(staging, manifest, group, probes):
     size = manifest["size"]
     step = manifest["groupSize"]
     cells = []
@@ -45,6 +66,9 @@ def pack_group(staging, manifest, group):
         with Image.open(staging / f"{i:04}.png") as source:
             if source.size != (size, size) or source.mode != "RGBA":
                 raise ValueError(f"Incorrect master dimensions or alpha in pose {i}: {source.size}, {source.mode}")
+            point = probes.get(str(i))
+            if point is not None and black_glaze(source, point):
+                raise ValueError(f"Cup exterior rendered black in pose {i} at time {manifest['times'][i]}; re-render this master")
             cell = Image.new("RGBA", source.size)
             for name, (box, dimensions) in views.items():
                 # Preserve enough border for continuous resampling at fractional crop edges.
@@ -82,6 +106,9 @@ def main():
     while args.watch and not layout.exists():
         time.sleep(1)
     manifest = json.loads(layout.read_text())
+    probes = manifest.pop("cupGlazeProbes", None)
+    if not probes:
+        raise ValueError("Refresh the staging layout with render_poses.py --metadata-only before packing")
     manifest["desktopCenterYs"] = [desktop_center(t) for t in manifest["times"]]
     count = len(manifest["times"])
     step = manifest["groupSize"]
@@ -105,7 +132,8 @@ def main():
             sources = [args.staging / f"{i:04}.png"
                        for i in range(g*step, min(count, (g+1)*step))]
             if (descriptor and atlas.exists() and all(p.exists() for p in sources)
-                    and atlas.stat().st_mtime >= max(p.stat().st_mtime for p in sources)):
+                    and atlas.stat().st_mtime >= max(p.stat().st_mtime for p in sources)
+                    and cached_glaze_ok(atlas, descriptor, g, step, probes)):
                 manifest["groups"][g] = descriptor
                 pending.remove(g)
         if args.watch or not pending:
@@ -119,7 +147,7 @@ def main():
         if len(ready) < len(pending) and not args.watch:
             raise FileNotFoundError("Render all poses before packing, or use --watch during rendering")
         for group in ready:
-            manifest["groups"][group] = pack_group(args.staging, manifest, group)
+            manifest["groups"][group] = pack_group(args.staging, manifest, group, probes)
             pending.remove(group)
             if args.watch or not pending:
                 # Watch mode exposes finished groups to development and browser verification.
