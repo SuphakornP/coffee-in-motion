@@ -1,5 +1,7 @@
-import { chapters, frameChapter, frameCount, icon, ordinal } from './chapters'
+import { chapters, frameChapter, icon, ordinal } from './chapters'
 import { initPlayback } from './playback'
+import type { FrameVariant } from './atlas'
+import { scrollAtTime, scrollDistance, timeAtScroll } from './timeline'
 
 function select<T extends Element>(selector: string) {
   const node = document.querySelector<T>(selector)
@@ -27,6 +29,7 @@ const stills = select<HTMLElement>('#stills')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const portraitQuery = '(max-width: 760px) and (orientation: portrait)'
 const portrait = matchMedia(portraitQuery)
+select<HTMLElement>('#track').style.setProperty('--scrub-distance', scrollDistance + 'px')
 history.scrollRestoration = 'manual'
 let active = -1
 let pendingScroll = 0
@@ -34,6 +37,13 @@ let playback: ReturnType<typeof initPlayback> | undefined
 let motion = true
 let previousRange = 0
 let progress = 0
+let paintedChapter = -1
+let paintedVariant: FrameVariant | undefined
+
+function showMatchingPose() {
+  art.classList.toggle('ready', paintedChapter === active &&
+    paintedVariant === (portrait.matches ? 'portrait' : 'desktop'))
+}
 
 rail.innerHTML = chapters.map((chapter, index) =>
   `<a href="#${chapter.id}">${icon(chapter)}<span class="step-name">${chapter.title}</span><span class="step-num" aria-hidden="true">${ordinal(index)}</span></a>`
@@ -55,7 +65,6 @@ function setChapter(index: number) {
   detail.textContent = chapter.detail
   art.setAttribute('aria-label', chapter.alt)
   if (motion) {
-    art.classList.remove('ready')
     source.srcset = `/posters/portrait-${chapter.id}.webp`
     poster.src = `/posters/desktop-${chapter.id}.webp`
   }
@@ -85,10 +94,10 @@ function syncScroll() {
     }
     previousRange = range
     progress = Math.min(1, Math.max(0, window.scrollY / range))
-    const frame = Math.round(progress * (frameCount - 1))
-    setChapter(frameChapter(frame))
-    viewport.dataset.frame = String(frame)
-    playback?.setProgress(progress)
+    const time = timeAtScroll(progress * scrollDistance)
+    const sampleTime = playback?.seek(time) ?? time
+    setChapter(frameChapter(sampleTime))
+    showMatchingPose()
   } else {
     const sections = Array.from(stills.children)
     const next = sections.findIndex(el => el.getBoundingClientRect().top > innerHeight * .42)
@@ -105,7 +114,7 @@ function goTo(index: number, updateHistory = true) {
   const chapter = chapters[index]
   if (motion) {
     previousRange = scrollRange()
-    window.scrollTo({ top: chapter.landing / (frameCount - 1) * previousRange, behavior: 'instant' })
+    window.scrollTo({ top: scrollAtTime(chapter.landing) / scrollDistance * previousRange, behavior: 'instant' })
   } else {
     document.getElementById('still-' + chapter.id)?.scrollIntoView({ behavior: 'instant' })
   }
@@ -142,23 +151,27 @@ function setMode() {
   playback?.destroy()
   playback = undefined
   previousRange = 0
+  paintedChapter = -1
   motion = !reduced.matches && !!select<HTMLCanvasElement>('#sequence').getContext('2d')
   document.documentElement.dataset.mode = motion ? 'motion' : 'stills'
   const navigationHost = motion ? viewport : select('#still-nav')
   navigationHost.appendChild(rail)
   if (motion) {
+    art.classList.remove('ready')
     playback = initPlayback({
       canvas: select<HTMLCanvasElement>('#sequence'),
-      frameCount, portraitQuery,
-      source: (frame, variant) => `/frames/${variant}/${String(frame).padStart(3, '0')}.webp`,
-      onFrame(frame, variant) {
-        if (frameChapter(frame) === active && variant === (portrait.matches ? 'portrait' : 'desktop')) {
-          art.classList.add('ready')
-        }
+      portraitQuery,
+      onFrame(time, variant) {
+        viewport.dataset.frame = String(time)
+        paintedChapter = frameChapter(time)
+        paintedVariant = variant
+        setChapter(paintedChapter)
+        showMatchingPose()
       },
       onError(error) {
         console.error(error)
-        art.classList.remove('ready')
+        paintedChapter = -1
+        showMatchingPose()
       },
     })
   } else showStills()

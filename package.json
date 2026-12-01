@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "tsc --noEmit && vite build",
+    "check:motion": "node tools/check-motion.mjs",
+    "build": "tsc --noEmit && npm run check:motion && vite build",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {

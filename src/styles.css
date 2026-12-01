@@ -40,7 +40,7 @@ button svg { fill: none; stroke: currentColor; stroke-width: 1.45; stroke-lineca
 }
 .index-toggle svg { fill: currentColor; stroke: none; width: 11px; height: 11px; }
 .index-toggle:hover { background: #e9dfd0; border-color: #988471; }
-.scroll-track { height: 690vh; height: 690svh; }
+.scroll-track { height: calc(100vh + var(--scrub-distance)); height: calc(100dvh + var(--scrub-distance)); }
 .viewport {
   position: sticky; top: 0; height: 100vh; height: 100svh; overflow: hidden;
   display: grid; grid-template-rows: 1fr var(--rail); padding-top: var(--head);

@@ -1,31 +1,27 @@
-export type FrameVariant = 'desktop' | 'portrait'
+import { closestPose, loadAtlas, paintPose, type FrameVariant, type MotionAtlas } from './atlas'
 
 interface PlaybackOptions {
   canvas: HTMLCanvasElement
-  frameCount: number
-  source: (frame: number, variant: FrameVariant) => string
-  onFrame?: (frame: number, variant: FrameVariant) => void
-  onError?: (error: Error, frame: number, variant: FrameVariant) => void
-  portraitQuery?: string
+  portraitQuery: string
+  onFrame: (time: number, variant: FrameVariant) => void
+  onError: (error: Error) => void
 }
 
-type DecodedFrame = ImageBitmap | HTMLImageElement
-
-const CACHE_BYTES = 48 * 1024 * 1024
-const MAX_FRAMES = 12
+type DecodedStrip = ImageBitmap | HTMLImageElement
+const CACHE_BYTES = 64 * 1024 * 1024
 const MAX_REQUESTS = 3
 
-function release(frame: DecodedFrame) {
-  if ('close' in frame) frame.close()
-  else frame.removeAttribute('src')
+function release(image: DecodedStrip) {
+  if ('close' in image) image.close()
+  else image.removeAttribute('src')
 }
 
-async function decodeFrame(url: string, signal: AbortSignal, priority: RequestPriority): Promise<DecodedFrame> {
+async function decodeStrip(group: number, signal: AbortSignal, priority: RequestPriority): Promise<DecodedStrip> {
+  const url = '/motion/' + String(group).padStart(3, '0') + '.webp'
   const response = await fetch(url, { signal, priority })
-  if (!response.ok) throw new Error(`Frame request failed (${response.status}): ${url}`)
+  if (!response.ok) throw new Error('Motion strip request failed (' + response.status + '): ' + url)
   const blob = await response.blob()
   if (typeof createImageBitmap === 'function') return createImageBitmap(blob)
-
   const objectUrl = URL.createObjectURL(blob)
   try {
     const image = new Image()
@@ -37,172 +33,163 @@ async function decodeFrame(url: string, signal: AbortSignal, priority: RequestPr
   }
 }
 
-export function initPlayback(options: PlaybackOptions) {
-  const { canvas, frameCount, source, onFrame, onError } = options
-  if (!Number.isInteger(frameCount) || frameCount < 1) {
-    throw new RangeError('frameCount must be a positive integer')
-  }
-  const drawingContext = canvas.getContext('2d', { alpha: true })
-  if (!drawingContext) throw new Error('Canvas playback requires a 2D rendering context')
-  const context = drawingContext
-  const media = matchMedia(options.portraitQuery ?? '(max-width: 760px) and (orientation: portrait)')
-  const getVariant = (): FrameVariant => media.matches ? 'portrait' : 'desktop'
-  const cache = new Map<number, DecodedFrame>()
+export function initPlayback({ canvas, portraitQuery, onFrame, onError }: PlaybackOptions) {
+  const context = canvas.getContext('2d', { alpha: true })
+  if (!context) throw new Error('Canvas playback requires a 2D rendering context')
+  const media = matchMedia(portraitQuery)
+  const lifetime = new AbortController()
+  const cache = new Map<number, DecodedStrip>()
   const requests = new Map<number, AbortController>()
   const failures = new Map<number, number>()
-  let variant = getVariant()
-  let capacity = MAX_FRAMES
-  let desired = 0
-  let displayed = -1
+  let atlas: MotionAtlas | undefined
+  let loadingIndex = false
+  let indexFailed = false
+  let requestedTime = 0
+  let target = 0
+  let shown = -1
   let direction = 1
   let scheduled = 0
-  let disposed = false
-  let layoutChanged = true
 
   function schedule() {
-    if (!disposed && !scheduled) scheduled = requestAnimationFrame(update)
+    if (!lifetime.signal.aborted && !scheduled) scheduled = requestAnimationFrame(update)
   }
 
-  function store(index: number, frame: DecodedFrame) {
-    capacity = Math.max(1, Math.min(MAX_FRAMES, Math.floor(CACHE_BYTES / (frame.width * frame.height * 4))))
-    cache.set(index, frame)
-    if (cache.size <= capacity) return
-    // Evict outside the active scrub window first. A pending jump can leave
-    // the previous chapter in cache while its final requests are finishing.
-    const distant = [...cache.keys()].sort((a, b) => Math.abs(b - desired) - Math.abs(a - desired))
-    for (const key of distant) {
-      if (cache.size <= capacity) break
-      const removed = cache.get(key)
-      if (removed) release(removed)
-      cache.delete(key)
-    }
+  function requestIndex() {
+    if (loadingIndex || indexFailed) return
+    loadingIndex = true
+    void loadAtlas(lifetime.signal).then(index => {
+      if (lifetime.signal.aborted) return
+      atlas = index
+      target = closestPose(index.times, requestedTime)
+      schedule()
+    }).catch((error: Error) => {
+      if (!lifetime.signal.aborted) {
+        indexFailed = true
+        onError(error)
+      }
+    }).finally(() => { loadingIndex = false })
   }
 
-  function requestFrame(index: number) {
+  function requestGroup(group: number, urgent: boolean) {
     const controller = new AbortController()
-    requests.set(index, controller)
-    const frameVariant = variant
-    const priority = index === desired ? 'high' : 'low'
-    void decodeFrame(source(index, frameVariant), controller.signal, priority)
-      .then(frame => {
-        if (controller.signal.aborted) release(frame)
-        else store(index, frame)
+    requests.set(group, controller)
+    void decodeStrip(group, controller.signal, urgent ? 'high' : 'low')
+      .then(image => {
+        if (controller.signal.aborted) release(image)
+        else cache.set(group, image)
       })
-      .catch((cause: unknown) => {
+      .catch((error: Error) => {
         if (controller.signal.aborted) return
-        const error = cause instanceof Error ? cause : new Error(String(cause))
-        // A speculative failure receives a fresh attempt when explicitly sought.
-        const attempts = index === desired ? (failures.get(index) ?? 0) + 1 : 0
-        failures.set(index, attempts)
-        if (attempts === 2) {
-          if (onError) onError(error, index, frameVariant)
-          else console.error(error)
-        }
+        const attempts = (failures.get(group) ?? 0) + 1
+        failures.set(group, attempts)
+        if (attempts >= 2 && atlas && group === Math.floor(target / atlas.groupSize)) onError(error)
       })
       .finally(() => {
-        if (requests.get(index) === controller) requests.delete(index)
+        if (requests.get(group) === controller) requests.delete(group)
         schedule()
       })
   }
 
-  function draw(frame: DecodedFrame) {
-    const width = canvas.clientWidth
-    const height = canvas.clientHeight
-    if (width < 1 || height < 1) return
-    const density = Math.min(window.devicePixelRatio || 1, 2)
-    const pixelWidth = Math.max(1, Math.round(width * density))
-    const pixelHeight = Math.max(1, Math.round(height * density))
-    if (canvas.width !== pixelWidth) canvas.width = pixelWidth
-    if (canvas.height !== pixelHeight) canvas.height = pixelHeight
-    const scale = Math.min(pixelWidth / frame.width, pixelHeight / frame.height)
-    const w = frame.width * scale
-    const h = frame.height * scale
-    context.clearRect(0, 0, pixelWidth, pixelHeight)
-    context.drawImage(frame, (pixelWidth - w) / 2, (pixelHeight - h) / 2, w, h)
-    displayed = desired
-    layoutChanged = false
-    onFrame?.(displayed, variant)
+  function draw() {
+    if (!atlas || target === shown || !context) return
+    const strip = cache.get(Math.floor(target / atlas.groupSize))
+    if (!strip) return
+    const variant = media.matches ? 'portrait' : 'desktop'
+    if (!paintPose(context, strip, atlas, target, variant)) return
+    shown = target
+    const time = atlas.times[shown]
+    canvas.dataset.pose = String(shown)
+    canvas.dataset.time = String(time)
+    canvas.dataset.variant = variant
+    canvas.dataset.crankAngle = String(atlas.crankAngles[shown])
+    onFrame(time, variant)
   }
 
   function update() {
     scheduled = 0
-    const frame = cache.get(desired)
-    if (frame && (displayed !== desired || layoutChanged)) draw(frame)
-    const nearby = [desired]
-    const windowSize = Math.min(capacity, document.hidden ? 1 : 7)
-    for (let distance = 1; nearby.length < Math.min(frameCount, windowSize); distance++) {
-      for (const index of [desired + distance * direction, desired - distance * direction]) {
-        if (index >= 0 && index < frameCount && nearby.length < windowSize) nearby.push(index)
+    if (!atlas) {
+      requestIndex()
+      return
+    }
+    draw()
+    const group = Math.floor(target / atlas.groupSize)
+    const nearby: number[] = []
+    let bytes = 0
+    const span = document.hidden ? 0 : 4
+    for (let distance = 0; distance <= span; distance++) {
+      const candidates = distance === 0 ? [group] : [group + distance * direction, group - distance * direction]
+      for (const i of candidates) {
+        const crop = atlas.groups[i]
+        if (!crop) continue
+        // Every strip is a 2×2 grid of cropped RGBA cells.
+        const size = crop.w * crop.h * 16
+        if (distance && bytes + size > CACHE_BYTES) continue
+        nearby.push(i)
+        bytes += size
       }
     }
-    for (const [index, request] of requests) {
-      if (!nearby.includes(index)) {
-        request.abort()
-        requests.delete(index)
-      }
+    for (const [i, request] of requests) {
+      if (nearby.includes(i)) continue
+      request.abort()
+      requests.delete(i)
     }
-    for (const index of nearby) {
+    for (const [i, image] of cache) {
+      if (nearby.includes(i)) continue
+      release(image)
+      cache.delete(i)
+    }
+    for (const i of nearby) {
       if (requests.size >= MAX_REQUESTS) break
-      const attempts = failures.get(index)
-      if (attempts !== undefined && (index !== desired || attempts >= 2)) continue
-      if (!cache.has(index) && !requests.has(index)) requestFrame(index)
+      if ((failures.get(i) ?? 0) >= (i === group ? 2 : 1)) continue
+      if (!cache.has(i) && !requests.has(i)) requestGroup(i, i === group)
     }
   }
 
-  function clear() {
-    requests.forEach(controller => controller.abort())
-    requests.clear()
-    cache.forEach(release)
-    cache.clear()
+  function redraw() {
+    shown = -1
+    schedule()
+  }
+
+  function retry() {
     failures.clear()
-  }
-
-  function changeVariant() {
-    const next = getVariant()
-    if (next === variant) return
-    clear()
-    variant = next
-    displayed = -1
-    capacity = MAX_FRAMES
+    indexFailed = false
     schedule()
   }
 
-  function resize() {
-    layoutChanged = true
-    schedule()
-  }
-
-  function retryAfterConnection() {
-    failures.clear()
-    schedule()
-  }
-
-  const resizeObserver = new ResizeObserver(resize)
-  resizeObserver.observe(canvas)
-  media.addEventListener('change', changeVariant)
-  window.addEventListener('resize', resize)
-  window.addEventListener('online', retryAfterConnection)
+  const observer = new ResizeObserver(redraw)
+  observer.observe(canvas)
+  media.addEventListener('change', redraw)
+  window.addEventListener('online', retry)
   document.addEventListener('visibilitychange', schedule)
   schedule()
 
   return {
-    setProgress(progress: number) {
-      if (!Number.isFinite(progress)) throw new RangeError('Playback progress must be finite')
-      const next = Math.round(Math.max(0, Math.min(1, progress)) * (frameCount - 1))
-      if (next === desired) return
-      direction = next > desired ? 1 : -1
-      desired = next
-      schedule()
+    seek(time: number) {
+      requestedTime = time
+      if (!atlas) return time
+      const next = closestPose(atlas.times, time)
+      if (next !== target) {
+        direction = next > target ? 1 : -1
+        const group = Math.floor(next / atlas.groupSize)
+        if (group !== Math.floor(target / atlas.groupSize)) failures.delete(group)
+        target = next
+        // A cached pose paints in the scroll event's animation frame, including reversals.
+        if (target === shown) onFrame(atlas.times[shown], media.matches ? 'portrait' : 'desktop')
+        else draw()
+        schedule()
+      }
+      return atlas.times[target]
     },
     destroy() {
-      disposed = true
+      lifetime.abort()
       cancelAnimationFrame(scheduled)
-      resizeObserver.disconnect()
-      media.removeEventListener('change', changeVariant)
-      window.removeEventListener('resize', resize)
-      window.removeEventListener('online', retryAfterConnection)
+      observer.disconnect()
+      media.removeEventListener('change', redraw)
+      window.removeEventListener('online', retry)
       document.removeEventListener('visibilitychange', schedule)
-      clear()
+      requests.forEach(controller => controller.abort())
+      cache.forEach(release)
+      cache.clear()
     },
   }
 }

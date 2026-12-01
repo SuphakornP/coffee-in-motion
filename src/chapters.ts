@@ -7,7 +7,7 @@ export const chapters = [
     icon: '<path d="M26 4c5 3 4 11-2 17s-13 8-17 5-3-11 3-17S22 1 26 4Z"/><path d="M26 4c-7 1-5 8-11 12-3 2-6 4-8 9"/>',
   },
   {
-    id: 'grind', title: 'Grind', start: 22, landing: 33,
+    id: 'grind', title: 'Grind', start: 22, landing: 22,
     cue: 'Turn the crank for an even, sand-like grind.',
     label: 'Grind size', detail: 'Medium-fine',
     alt: 'A walnut-handled steel grinder turns as ground coffee collects in its glass catch cup.',
@@ -37,7 +37,6 @@ export const chapters = [
 ] as const
 
 export type Chapter = (typeof chapters)[number]
-export const frameCount = 120
 export function frameChapter(frame: number) {
   const next = chapters.findIndex(chapter => chapter.start > frame)
   return next === -1 ? chapters.length - 1 : Math.max(0, next - 1)

@@ -1,7 +1,11 @@
-"""Create the editable Coffee in Motion scene and render its two camera passes.
+"""Build the editable scene or render stills for inspecting the original cameras.
 
-Blender --background --factory-startup --python sequence.py -- --build --render
-Use --frames 0,32,58,89,115 to render selected frames only.
+blender -b --factory-startup --python studio/sequence.py -- --build
+blender -b --python studio/sequence.py -- --render --frames 0,22,53,88,117
+
+Proof renders go into a temporary directory unless --output is supplied.
+The website's subframe sequence is rendered by tools/render_poses.py and
+published into its web atlases by tools/pack_motion.py.
 """
 
 import argparse
@@ -10,19 +14,19 @@ import platform
 import random
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 
 import bpy
 from mathutils import Euler, Vector
 
 STUDIO = Path(__file__).resolve().parent
-PUBLIC = STUDIO.parent / "public"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(STUDIO))
 from roast import build_bean
 
 SCENE_FILE = STUDIO / "Coffee in Motion.blend"
-CHAPTERS = {"beans": 0, "grind": 33, "prepare": 53, "drip": 88, "sip": 117}
+CHAPTERS = {"beans": 0, "grind": 22, "prepare": 53, "drip": 88, "sip": 117}
 PROFILES = {"desktop": (1000, 750), "portrait": (702, 780)}
 Y_AXIS = (0, 1, 0)
 
@@ -105,22 +109,24 @@ def camera_pass(profile):
     bpy.context.collection.objects.link(obj)
     portrait = profile == "portrait"
     for f in range(120):
-        vertical = track([(0, 3.36), (5, 3.36), (20, 1.86), (26, 1.54), (39, 1.52),
-                          (45, 1.57), (52, 2.19), (64, 1.58), (72, 1.82), (97, 1.79),
-                          (105, 1.22), (112, 1.05), (119, 1.31)], f)
-        horizontal = track([(0, 0), (40, 0), (48, -.08), (61, -.18),
-                            (69, 0), (79, .73), (96, .73), (105, -.55), (119, -1.54)], f)
-        size = track([(0, 2.70), (4, 2.70), (13, 3.68), (24, 4.6), (39, 4.35),
-                      (48, 5.8), (52, 6.40), (67, 4.95), (77, 5.95), (95, 5.95),
-                      (105, 4.85), (112, 4.25), (119, 2.3)], f)
+        # Move the camera between operations. On a held shot the shaft, cone, or
+        # server rim remains a fixed spatial reference for the moving object.
+        vertical = track([(0, 3.36), (4, 3.36), (14, 1.75), (44, 1.75),
+                          (51, 2.16), (65, 2.16), (74, 1.82), (99, 1.82),
+                          (105, 1.16), (114, 1.16), (119, 1.31)], f)
+        horizontal = track([(0, 0), (44, 0), (51, -.12), (65, -.12),
+                            (74, .73), (99, .73), (105, -.68), (114, -.68), (119, -1.54)], f)
+        size = track([(0, 2.70), (4, 2.70), (14, 4.72), (44, 4.72),
+                      (51, 6.40), (65, 6.40), (74, 5.95), (99, 5.95),
+                      (105, 4.85), (114, 4.85), (119, 2.3)], f)
         if portrait:
-            size *= track([(0, .91), (20, .78), (53, .79), (73, .90), (98, .94),
-                           (112, .88), (119, .95)], f)
-            horizontal -= .04 * smooth(f, 69, 80)
-        elevation = track([(0, .205), (21, .33), (39, .25), (55, .29), (74, .39),
-                           (97, .34), (109, .285), (119, .29)], f)
-        yaw = track([(0, .13), (40, .22), (65, .16), (100, .12), (119, .05)], f)
-        target = Vector((horizontal, -.10 * smooth(f, 104, 119), vertical))
+            size *= track([(0, .91), (14, .78), (44, .78), (51, .79), (65, .79),
+                           (74, .94), (99, .94), (105, .88), (114, .88), (119, .95)], f)
+        elevation = track([(0, .205), (14, .34), (44, .34), (51, .29), (65, .29),
+                           (74, .42), (99, .42), (105, .285), (114, .285), (119, .29)], f)
+        yaw = track([(0, .13), (14, .20), (44, .20), (51, .16), (65, .16),
+                     (74, .12), (99, .12), (105, .07), (114, .07), (119, .05)], f)
+        target = Vector((horizontal, -.10 * smooth(f, 114, 119), vertical))
         obj.location = target + Vector((yaw, -1.0, elevation)).normalized() * 15
         look_at(obj, target)
         obj.keyframe_insert(data_path="location", frame=f)
@@ -133,24 +139,28 @@ def camera_pass(profile):
 def animate_beans():
     bean = build_bean()
     for f in range(120):
-        t = smooth(f, 4, 19)
-        z = track([(0, 3.36), (6, 3.39), (13, 3.55), (21, 2.10)], f)
-        size = between(1, .12, t) * (1 - smooth(f, 19, 21))
-        set_pose(bean, f, (0, -.03, z), (.03 + .8 * t, .93 + .64 * t, -.08 + .68 * t), (size,) * 3)
+        t = smooth(f, 4, 13)
+        fall = min(1, max(0, (f - 13) / 8))
+        z = 3.36 + .10 * t - 1.32 * fall**2
+        # The hero bean clears the axle on the left and passes below the hopper
+        # rim at full dose scale before disappearing inside the mill.
+        size = between(1, .112, t) * (1 - smooth(f, 21, 22))
+        set_pose(bean, f, (-.22*t, -.03-.06*t, z),
+                 (.03 + .8*t + .42*fall, .93 + .64*t, -.08 + .68*t), (size,)*3)
     # Smaller beans instance the same sculpt. Each follows a different arc into the hopper.
     rng = random.Random(84)
     for i in range(23):
         obj = bpy.data.objects.new(f"Dose · bean {i + 1:02d}", bean.data)
         bpy.context.collection.objects.link(obj)
-        start = 8.0 + i * .38
+        start = 7.0 + i * .24
         x, y = rng.uniform(-.56, .56), rng.uniform(-.27, .23)
         offset = rng.uniform(.0, .48)
         spin = tuple(rng.uniform(-3, 3) for _ in range(3))
         size = rng.uniform(.072, .116)
         for f in range(0, 31):
             a = min(1, max(0, (f-start)/9))
-            visibility = smooth(f, start, start+2.1) * (1-smooth(f, start+7.8, start+9))
-            z = 3.92 + offset - (1.56 + offset) * a * a
+            visibility = smooth(f, start, start+2.1) * (1-smooth(f, start+8.8, start+9.7))
+            z = 3.92 + offset - (1.77 + offset) * a * a
             set_pose(obj, f, (x * (1-.7*a), y * (1-.65*a), z),
                      (spin[0]+2*a, spin[1]-.8*a, spin[2]+2.9*a), (size*visibility,) * 3)
 
@@ -264,28 +274,40 @@ def brew(e):
     serving = flowing_curve("Server to cup", .040, coffee)
     dose_particles()
     mill_shadow,server_shadow,cup_shadow=contact_shadows()
+    crank = e["crank"]
+    for frame, angle in ((22, -.40), (42, -.40 + math.tau)):
+        crank.rotation_euler.z = angle
+        crank.keyframe_insert(data_path="rotation_euler", index=2, frame=frame)
+    rotation = crank.animation_data.action.fcurve_ensure_for_datablock(
+        crank, "rotation_euler", index=2)
+    for key in rotation.keyframe_points:
+        key.interpolation = "LINEAR"
     for f in range(120):
         # Grind, then move the body aside while keeping the catch cup in view.
-        g_z = -6.3 * (1-smooth(f, 5, 19))
-        g_x = -5.8 * smooth(f, 41, 53)
+        g_z = -6.3 * (1-smooth(f, 4, 13))
+        g_x = -5.8 * smooth(f, 44, 53)
         set_pose(e["grinder"], f, (g_x, .02, g_z))
-        mill_ground = smooth(f,15,20)*(1-smooth(f,41,49))
+        mill_ground = smooth(f,10,14)*(1-smooth(f,44,51))
         set_pose(mill_shadow,f,(g_x+.12,.12,.001),size=(.91*mill_ground,.78*mill_ground,1))
-        set_pose(e["crank"], f, rot=(0,0, -.40 + math.tau*2.4*smooth(f,20,45)))
-        cx = track([(0,0),(41,0),(47,-1.22),(54,-1.5),(60,-.92),(64,-.76),(68,-.84),(74,-5.5)],f)
-        cz = track([(0,0),(41,0),(47,.16),(53,1.56),(60,2.77),(63,3.2),(70,3.22)],f) + g_z
+        cx = track([(0,0),(44,0),(48,-1.22),(54,-1.5),(60,-.92),(64,-.76),(68,-.84),(74,-5.5)],f)
+        cz = track([(0,0),(44,0),(48,.16),(53,1.56),(60,2.77),(63,3.2),(70,3.22)],f) + g_z
         catch_angle = track([(0,0),(57,0),(63,1.78),(67,1.97),(71,1.04)],f)
         catch_sz = 1 - smooth(f,68,74)
         set_pose(e["catch"], f, (cx,-.10,cz), (0,catch_angle,0), (catch_sz,)*3)
-        level = max(.003, smooth(f,22,41) * (1-smooth(f,61,67)))
+        level = max(.003, smooth(f,22,42) * (1-smooth(f,61,67)))
         set_pose(e["catch_fill"], f, size=(1,1,level))
 
         # The receiver enters while the glass cone and paper descend along the same axis.
-        sx = 4.9*(1-smooth(f,40,50))
-        dz = track([(0,5.5),(43,5.5),(51,2.46),(55,2.36),(61,1.65),(99,1.65),
+        sx = 4.9*(1-smooth(f,44,51))
+        dz = track([(0,5.5),(44,5.5),(51,2.46),(53,2.39),(57,1.65),(99,1.65),
                     (105,3.42),(111,7.3)],f)
-        filter_z = track([(0,6.7),(43,6.7),(51,3.43),(54,3.36),(62,1.77),
+        # After the flange seats, slow the paper over the final 0.07 units.
+        # Use a continuous deceleration rather than an additional stop in midair.
+        filter_z = track([(0,6.7),(44,6.7),(51,3.53),(53,3.42),(62,1.77),
                           (99,1.77),(105,3.54),(111,7.42)],f)
+        if 53 < f < 62:
+            remaining = (62-f)/9
+            filter_z = 1.77 + (3.42-1.77)*remaining**2.6
         # Before their chapter, slide all components off camera together.
         rx = sx + 5.0*(1-smooth(f,42,51)) - 3.9*smooth(f,100,110)
         set_pose(e["dripper"],f,(rx,0,dz))
@@ -298,8 +320,8 @@ def brew(e):
         flow = smooth(f,74,77) * (1-smooth(f,96,99))
         phase = (f-77)*.54
         krot = (0,-.19*flow,0)
-        spout_x = .15+.095*math.cos(phase)*flow + 4.9*(1-smooth(f,68,76)) + 5*smooth(f,97,104)
-        spout_y = .07 + .11*math.sin(phase)*flow
+        spout_x = .15+.22*math.cos(phase)*flow + 4.9*(1-smooth(f,68,76)) + 5*smooth(f,97,104)
+        spout_y = .07 + .22*math.sin(phase)*flow
         spout_z = 3.45 + .06*math.cos(phase*.7)*flow
         spout = Vector((spout_x,spout_y,spout_z))
         kpos = spout - Euler(krot).to_matrix() @ Vector((-1.37,0,1.35))
@@ -368,10 +390,11 @@ def open_in_camera_view():
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--build",action="store_true")
     ap.add_argument("--hero-only",action="store_true")
-    ap.add_argument("--render",action="store_true")
+    ap.add_argument("--render",action="store_true",help="render integer-frame proof images")
+    ap.add_argument("--output",type=Path,help="proof directory (default: new temporary folder)")
     ap.add_argument("--cpu",action="store_true")
     ap.add_argument("--profile",default="both",choices=["desktop","portrait","both"])
     ap.add_argument("--frames")
@@ -397,6 +420,8 @@ def main():
         scene = bpy.context.scene
     if not args.render:
         return
+    proof_root = args.output.resolve() if args.output else Path(tempfile.mkdtemp(prefix="coffee-proof-"))
+    print(f"Proof renders: {proof_root}", flush=True)
     enable_device(args.cpu)
     frames = []
     for span in (args.frames or "0-119").split(","):
@@ -409,9 +434,8 @@ def main():
         scene.camera = bpy.data.objects[profile.title()+" camera"]
         scene.render.resolution_x,scene.render.resolution_y = PROFILES[profile]
         scene.render.resolution_percentage = 100
-        directory = PUBLIC / "frames" / profile
+        directory = proof_root / profile
         directory.mkdir(exist_ok=True,parents=True)
-        (PUBLIC / "posters").mkdir(exist_ok=True,parents=True)
         for frame in frames:
             scene.frame_set(frame)
             output = directory / f"{frame:03}.webp"
@@ -419,7 +443,7 @@ def main():
             bpy.ops.render.render(write_still=True)
             for name,index in CHAPTERS.items():
                 if index == frame:
-                    shutil.copyfile(output,PUBLIC / "posters" / f"{profile}-{name}.webp")
+                    shutil.copyfile(output, directory / f"{name}.webp")
 
 
 if __name__ == "__main__":
